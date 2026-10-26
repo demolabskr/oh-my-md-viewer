@@ -49,21 +49,27 @@ Windows 전용 Markdown 뷰어. `.md` 파일을 더블클릭하면 바로 렌더
 
 Windows 10 1809 이상 / Windows 11 (x64). Mermaid·수식을 그리려면 WebView2 런타임이 필요하다(Windows 11 에 기본 포함, Windows 10 은 Edge 와 함께 설치됨).
 
-### 소스에서 빌드해서 설치
+### 설치 파일로 설치
 
-필요한 것: [Git](https://git-scm.com/), [Rust](https://rustup.rs)(최신 stable, 1.99 에서 확인), Visual Studio Build Tools(C++ 데스크톱 개발 + Windows SDK), [NSH CLI](https://nsh.dev/docs/installation).
+`OMMV-Setup-<버전>.exe` 를 실행한다. 사용자 단위 설치라 관리자 권한이 필요 없고, 설치 경로는 바꿀 수 있다. `.md` 연결 프로그램 목록과 시작 메뉴 바로가기가 등록되고, 제거는 **Windows 설정 → 앱 → 설치된 앱 → OMMV** 에서 한다.
+1.x(Electron) 버전이 설치돼 있으면 설치 중에 먼저 제거할지 묻는다. 실행 파일에 코드 서명이 없어서 SmartScreen 경고가 뜰 수 있다(**추가 정보 → 실행**).
+
+### 소스에서 빌드
+
+필요한 것: [Git](https://git-scm.com/), [Rust](https://rustup.rs)(최신 stable, 1.99 에서 확인), Visual Studio Build Tools(C++ 데스크톱 개발 + Windows SDK), [NSH CLI](https://nsh.dev/docs/installation), 설치 파일을 만들려면 [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ```powershell
 irm https://nsh.dev/install.ps1 | iex      # NSH CLI 설치 (새 터미널을 열어야 PATH 반영)
+winget install JRSoftware.InnoSetup --scope user   # 설치 파일을 만들 때만
 
 git clone https://github.com/demolabskr/oh-my-md-viewer.git
 cd oh-my-md-viewer
 nsh package --target windows               # .nsh\out\OMMV 와 .nsh\out\OMMV.zip 생성
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" scripts\OMMV.iss   # release\OMMV-Setup-2.0.0.exe 생성
 ```
 
-`install.ps1` 은 사용자 단위(관리자 권한 불필요)로 `%LOCALAPPDATA%\Programs\OMMV` 에 복사하고, `.md` 연결 프로그램 목록과 시작 메뉴 바로가기를 등록한다. 다른 폴더에 설치하려면 `-Target <폴더>`, 제거는 `-Uninstall`. 같은 폴더에 1.x(Electron) 버전이 설치돼 있으면 지우지 않고 멈추니, 먼저 Windows 설정 → 앱 에서 제거하거나 `-Target` 을 쓴다.
-설치 없이 쓰려면 `.nsh\out\OMMV` 폴더(또는 zip)를 원하는 곳에 두고 `OMMV.exe` 를 실행하면 된다. 실행 파일에 코드 서명이 없어서 SmartScreen 경고가 뜰 수 있다.
+설치 파일 없이 쓰려면 `.nsh\out\OMMV` 폴더(또는 zip)를 원하는 곳에 두고 `OMMV.exe` 를 실행하면 된다.
+설치 파일 대신 PowerShell 스크립트로 설치할 수도 있다: `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` (`-Target <폴더>`, 제거는 `-Uninstall`). 같은 폴더에 1.x(Electron) 버전이 있으면 지우지 않고 멈추니, 먼저 Windows 설정 → 앱 에서 제거하거나 `-Target` 을 쓴다.
 
 ### 개발 모드로 실행
 
@@ -91,7 +97,8 @@ src/win.rs         Win32: 창 제목·최대화·닫기 방지·Ctrl+휠, 대화
 src/web.rs         Mermaid·KaTeX 를 내주는 로컬 서버와 WebView 주소
 src/tex.rs         문장 속 수식 → 유니코드 근사
 assets/            theme.json (색), web/ (diagram.html, Mermaid, KaTeX)
-scripts/install.ps1  사용자 단위 설치/제거
+scripts/OMMV.iss      설치 파일(Inno Setup) 스크립트
+scripts/install.ps1  설치 파일 없이 쓰는 사용자 단위 설치/제거
 sample/            동작 확인용 문서
 ```
 
