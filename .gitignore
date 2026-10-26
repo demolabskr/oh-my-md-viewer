@@ -1,6 +1,10 @@
+/target
+.nsh/
+*.log
+
+# 1.x(Electron) 시절 산출물 — 남아 있어도 무시
 node_modules/
 dist/
 release/
 .pnpm-store/
-*.log
 package-lock.json

@@ -1,0 +1,11 @@
+{
+  "name": "OMMV",
+  "id": "com.github.demolabskr.ommv",
+  "version": "2.0.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "icon": "build/icon.png",
+  "theme": "assets/theme.json",
+  "appearance": "system"
+}
