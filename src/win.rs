@@ -12,12 +12,12 @@ use nsh_platform_windows::windows::{
             MonitorFromWindow,
         },
         System::Threading::GetCurrentProcessId,
-        UI::Input::KeyboardAndMouse::GetKeyState,
+        UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState},
         UI::WindowsAndMessaging::{
-            CallWindowProcW, EnumWindows, GW_OWNER, GWLP_WNDPROC, GetWindow, GetWindowPlacement,
-            GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_MAXIMIZE, SW_SHOWMAXIMIZED, SWP_NOACTIVATE,
-            SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-            WINDOWPLACEMENT, WM_CLOSE, WNDPROC,
+            CallWindowProcW, EnumWindows, GW_OWNER, GWLP_WNDPROC, GetMessageTime, GetSystemMetrics, GetWindow,
+            GetWindowPlacement, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SM_CXDOUBLECLK,
+            SM_CYDOUBLECLK, SW_MAXIMIZE, SW_SHOWMAXIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
+            SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WINDOWPLACEMENT, WM_CLOSE, WNDPROC,
         },
     },
     core::{BOOL, PCWSTR},
@@ -51,14 +51,44 @@ fn mouse_point(lparam: LPARAM) -> (i32, i32) {
     )
 }
 
+/// 마지막 클릭 (시각 ms, x, y, 연속 횟수).
+static LAST_CLICK: std::sync::Mutex<(u32, i32, i32, u32)> = std::sync::Mutex::new((0, 0, 0, 0));
+
+/// 지금 클릭이 연속 몇 번째인지 (Windows 의 더블클릭 시간·거리 기준).
+fn click_count(x: i32, y: i32) -> u32 {
+    let now = unsafe { GetMessageTime() } as u32;
+    let max_ms = unsafe { GetDoubleClickTime() };
+    let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)) };
+    let Ok(mut last) = LAST_CLICK.lock() else { return 1 };
+    let near = (x - last.1).abs() <= dx / 2 && (y - last.2).abs() <= dy / 2;
+    let clicks = if near && now.wrapping_sub(last.0) <= max_ms {
+        last.3 + 1
+    } else {
+        1
+    };
+    *last = (now, x, y, clicks);
+    clicks
+}
+
 /// 선택 동작을 알아채서 복사 단추를 띄우거나 숨기게 한다 (메시지는 그대로 NSH 로 넘어간다).
 fn watch_selection(msg: u32, wparam: WPARAM, lparam: LPARAM) {
     use crate::copybtn::{self, Gesture};
     match msg {
         WM_LBUTTONDOWN => {
             copybtn::hide();
+            let (x, y) = mouse_point(lparam);
             if let Ok(mut d) = DOWN.lock() {
-                *d = Some(mouse_point(lparam));
+                *d = Some((x, y));
+            }
+            // 본문 창에는 더블클릭 메시지가 오지 않고 NSH 가 연속 클릭을 직접 세므로(단어·문단 선택),
+            // 같은 방식으로 2번째 이상의 클릭을 알아본다
+            if click_count(x, y) >= 2 {
+                copybtn::push_gesture(Gesture::Drag {
+                    x0: x,
+                    y0: y,
+                    x1: x,
+                    y1: y,
+                });
             }
         }
         WM_LBUTTONDBLCLK => {
