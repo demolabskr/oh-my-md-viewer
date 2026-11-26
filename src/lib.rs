@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 mod app;
+mod copybtn;
 pub mod doc;
 pub mod prefs;
 mod tex;

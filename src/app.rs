@@ -14,6 +14,7 @@ use nsh_core::{
 };
 
 use crate::{
+    copybtn::{self, Gesture},
     doc::{self, Enc, Eol, Link, Parsed, Sig},
     prefs::{self, Prefs, Theme, Width},
     tex, web,
@@ -176,6 +177,59 @@ impl Model {
         });
     }
 
+    /// 문서 전체를 Markdown 원문으로 복사한다.
+    fn copy_all(self) {
+        if self.loaded.get().is_none() {
+            return;
+        }
+        set_clipboard(self.current_text());
+        self.say("문서 전체를 복사했어요 (Markdown 원문)", false);
+    }
+
+    /// 본문에서 드래그·더블클릭·Ctrl+A 로 글을 선택했을 법할 때, 선택 영역 위에 복사 단추를 띄운다.
+    fn on_gesture(self, g: Gesture) {
+        if self.mode.get() != Mode::Render || self.loaded.get().is_none() {
+            return;
+        }
+        let Some(owner) = self.window() else { return };
+        spawn(async move {
+            let Some(area) = self.scroll.measure().await else {
+                return;
+            };
+            let ratio = pixel_ratio();
+            let (left, top) = (area.page.x.0 * ratio, area.page.y.0 * ratio);
+            let (width, height) = (area.frame.size.width.0 * ratio, area.frame.size.height.0 * ratio);
+            let inside = |x: i32, y: i32| {
+                let (x, y) = (x as f32, y as f32);
+                x >= left && x < left + width && y >= top && y < top + height
+            };
+            let side = copybtn::size_px(owner) as f32;
+            let (x, y) = match g {
+                Gesture::Drag { x0, y0, x1, y1 } => {
+                    if !inside(x0, y0) {
+                        return;
+                    }
+                    // 선택의 위쪽 끝 바로 위에, 자리가 없으면 아래쪽 끝 아래에 둔다
+                    let ((tx, ty), (bx, by)) = if y0 <= y1 {
+                        ((x0, y0), (x1, y1))
+                    } else {
+                        ((x1, y1), (x0, y0))
+                    };
+                    let above = ty as f32 - side - 14.0 * ratio;
+                    let (cx, cy) = if above >= top {
+                        (tx as f32, above)
+                    } else {
+                        (bx as f32, by as f32 + 18.0 * ratio)
+                    };
+                    (cx - side / 2.0, cy)
+                }
+                Gesture::SelectAll => (left + width - side - 28.0 * ratio, top + 12.0 * ratio),
+            };
+            let x = x.clamp(left, (left + width - side).max(left));
+            copybtn::show(owner, x as i32, y as i32, dark());
+        });
+    }
+
     fn fail(self, text: impl Into<String>) {
         let owner = self.owner();
         let text = text.into();
@@ -302,6 +356,7 @@ impl Model {
     }
 
     fn show(self, loaded: Loaded) {
+        copybtn::hide();
         CHUNK_Y.with(|v| *v.borrow_mut() = vec![0.0; loaded.parsed.chunks.len()]);
         self.active.set(0);
         self.draft.set(SharedString::from(loaded.text.clone()));
@@ -446,6 +501,7 @@ impl Model {
         if self.loaded.get().is_none() || self.mode.get() == next {
             return;
         }
+        copybtn::hide();
         match next {
             Mode::Edit => {
                 let l = self.loaded.get().expect("checked");
@@ -832,6 +888,13 @@ fn toolbar(m: Model) -> impl IntoElement {
         }))
         .child(separator())
         .child(icon_button(
+            "\u{E8C8}",
+            "문서 전체 복사 (Ctrl+Shift+C)",
+            has_doc,
+            || false,
+            move || m.copy_all(),
+        ))
+        .child(icon_button(
             "\u{E721}",
             "찾기 (Ctrl+F)",
             has_doc,
@@ -1063,7 +1126,14 @@ fn reader(m: Model) -> impl IntoElement {
             if let Some(max) = max {
                 column = column.max_w(px(max + 64.0));
             }
-            vec![view().w_full().items_center().child(column.children(chunks))]
+            // 바깥 뷰를 선택 영역으로 해서, 조각(TextView)을 가로질러 문서 전체를 한 번에 드래그해 선택할 수 있다
+            vec![
+                view()
+                    .w_full()
+                    .items_center()
+                    .selectable(true)
+                    .child(column.children(chunks)),
+            ]
         }))
 }
 
@@ -1080,7 +1150,6 @@ fn chunk(m: Model, index: usize, document: Document) -> impl IntoElement {
         .child(
             text_view()
                 .document(document)
-                .selectable(true)
                 .render_custom(render_custom)
                 .render_math(render_math)
                 .on_link_press(move |e: &TextViewLinkPressEvent| m.on_link(&e.url)),
@@ -1305,6 +1374,7 @@ fn bind_keys(m: Model) {
     on_key("mod+o", move |_| m.open_dialog());
     on_key("mod+s", move |_| m.save());
     on_key("mod+shift+s", move |_| m.save_as());
+    on_key("mod+shift+c", move |_| m.copy_all());
     on_key("mod+n", move |_| win::new_window(None));
     on_key("f5", move |_| m.reload(true));
     on_key("mod+r", move |_| m.reload(true));
@@ -1341,6 +1411,14 @@ fn setup_window(m: Model) {
 /// 주기적으로: 창 위치 기억, 닫기 요청 처리, 디스크 변경 감시.
 fn background_tasks(m: Model) {
     set_interval(Duration::from_millis(150), move || {
+        if let Some(g) = copybtn::take_gesture() {
+            m.on_gesture(g);
+        }
+        match copybtn::take_result() {
+            1 => m.say("선택한 글을 복사했어요", false),
+            2 => m.say("선택된 글이 없어요", true),
+            _ => {}
+        }
         let wheel = win::take_zoom_wheel();
         if wheel != 0 {
             m.update_prefs(|p| p.zoom_by(if wheel > 0 { 0.5 } else { -0.5 }));

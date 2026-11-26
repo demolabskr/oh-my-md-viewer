@@ -18,6 +18,7 @@ Windows 전용 Markdown 뷰어. `.md` 파일을 더블클릭하면 바로 렌더
 | 탐색 | 왼쪽 목차(스크롤 연동·한글 제목), 문서 간 상대 링크 이동, 뒤로/앞으로, 본문 찾기 |
 | 보기·편집 | **보기 모드**와 **편집 모드**(NSH `Editor`, 줄 번호·접기·자동 줄바꿈). 저장 전 내용도 미리보기에 바로 반영된다. 인코딩(UTF-8/BOM/UTF-16)과 줄바꿈(CRLF/LF)은 저장할 때 원래대로 유지하며, EUC-KR 문서는 UTF-8로 변환할지 묻는다. 저장하지 않은 변경은 닫기·이동 전에 확인하고, 파일이 외부에서 바뀌면 내 수정을 지키고 알림 배너로 알려준다 |
 | 보기 | 라이트/다크/시스템 테마 순환 버튼, 본문 너비 4단계, 확대·축소(Ctrl+휠) |
+| 선택·복사 | 문서 전체를 한 번에 드래그해 선택(문단·표·코드 블록을 가로질러), Ctrl+A 전체 선택, 선택 영역 위에 뜨는 복사 아이콘, 툴바의 **문서 전체 복사**(Ctrl+Shift+C, Markdown 원문) |
 | 편의 | 파일 변경 시 자동 새로고침, 드래그 앤 드롭, 최근 파일, 항상 최대화로 열기(듀얼 모니터면 마지막에 있던 모니터에서 열림) |
 | 인코딩 | UTF-8(BOM 포함)·UTF-16 자동 인식, UTF-8이 아니면 EUC-KR(CP949)로 해석 |
 | 보안 | **Markdown(`.md` 등) 파일만 열며**, 문서 안의 다른 파일·폴더·네트워크(UNC) 경로 링크와 이미지는 열지 않는다 (자세한 내용은 [SECURITY.md](SECURITY.md)) |
@@ -38,6 +39,7 @@ Windows 전용 Markdown 뷰어. `.md` 파일을 더블클릭하면 바로 렌더
 | 키 | 동작 | 키 | 동작 |
 |---|---|---|---|
 | Ctrl+O | 열기 | Ctrl+F | 찾기 (Enter 로 다음, Esc 로 닫기) |
+| Ctrl+A / Ctrl+C | 전체 선택 / 선택한 글 복사 | Ctrl+Shift+C | 문서 전체 복사 (Markdown 원문) |
 | Ctrl+N | 새 창 | Ctrl+B | 목차 토글 |
 | F5 / Ctrl+R | 다시 불러오기 | Alt+← / Alt+→ | 뒤로 / 앞으로 |
 | Ctrl+S | 저장 (편집 모드) | Ctrl+Shift+S | 다른 이름으로 저장 |
@@ -94,6 +96,7 @@ src/app.rs         화면(툴바·목차·본문·편집기·찾기)과 동작(�
 src/doc.rs         파일 읽기/저장(인코딩·줄바꿈), Markdown 해석·조각 나누기, 링크·이미지 경로 처리
 src/prefs.rs       환경설정 (%APPDATA%\OMMV\prefs.json)
 src/win.rs         Win32: 창 제목·최대화·닫기 방지·Ctrl+휠, 대화상자
+src/copybtn.rs     드래그 선택 때 선택 영역 위에 뜨는 복사 단추 (NSH 밖의 작은 Win32 창)
 src/web.rs         Mermaid·KaTeX 를 내주는 로컬 서버와 WebView 주소
 src/tex.rs         문장 속 수식 → 유니코드 근사
 assets/            theme.json (색), web/ (diagram.html, Mermaid, KaTeX)

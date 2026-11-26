@@ -12,6 +12,7 @@ use nsh_platform_windows::windows::{
             MonitorFromWindow,
         },
         System::Threading::GetCurrentProcessId,
+        UI::Input::KeyboardAndMouse::GetKeyState,
         UI::WindowsAndMessaging::{
             CallWindowProcW, EnumWindows, GW_OWNER, GWLP_WNDPROC, GetWindow, GetWindowPlacement,
             GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_MAXIMIZE, SW_SHOWMAXIMIZED, SWP_NOACTIVATE,
@@ -30,6 +31,67 @@ static ZOOM_NOTCHES: AtomicI32 = AtomicI32::new(0);
 static ORIGINAL_PROC: AtomicIsize = AtomicIsize::new(0);
 
 const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOVE: u32 = 0x0003;
+const WM_SIZE: u32 = 0x0005;
+const WM_ACTIVATE: u32 = 0x0006;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const VK_A: usize = 0x41;
+const VK_CONTROL: i32 = 0x11;
+
+/// 마우스를 누른 자리 (선택 드래그인지 알아보려고).
+static DOWN: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+fn mouse_point(lparam: LPARAM) -> (i32, i32) {
+    (
+        i32::from(lparam.0 as u16 as i16),
+        i32::from((lparam.0 >> 16) as u16 as i16),
+    )
+}
+
+/// 선택 동작을 알아채서 복사 단추를 띄우거나 숨기게 한다 (메시지는 그대로 NSH 로 넘어간다).
+fn watch_selection(msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    use crate::copybtn::{self, Gesture};
+    match msg {
+        WM_LBUTTONDOWN => {
+            copybtn::hide();
+            if let Ok(mut d) = DOWN.lock() {
+                *d = Some(mouse_point(lparam));
+            }
+        }
+        WM_LBUTTONDBLCLK => {
+            let (x, y) = mouse_point(lparam);
+            copybtn::push_gesture(Gesture::Drag {
+                x0: x,
+                y0: y,
+                x1: x,
+                y1: y,
+            });
+        }
+        WM_LBUTTONUP => {
+            let down = DOWN.lock().ok().and_then(|mut d| d.take());
+            let (x1, y1) = mouse_point(lparam);
+            if let Some((x0, y0)) = down {
+                if (x1 - x0).abs().max((y1 - y0).abs()) > 8 {
+                    copybtn::push_gesture(Gesture::Drag { x0, y0, x1, y1 });
+                }
+            }
+        }
+        WM_KEYDOWN => {
+            let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
+            if ctrl && wparam.0 == VK_A {
+                copybtn::push_gesture(Gesture::SelectAll);
+            } else {
+                copybtn::hide();
+            }
+        }
+        WM_MOUSEWHEEL | WM_SIZE | WM_MOVE => copybtn::hide(),
+        WM_ACTIVATE if wparam.0 & 0xffff == 0 => copybtn::hide(),
+        _ => {}
+    }
+}
 const MK_CONTROL: usize = 0x0008;
 
 /// 이 프로세스의 최상위 창 (NSH 가 만든 창).
@@ -155,6 +217,7 @@ unsafe extern "system" fn guard(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         ZOOM_NOTCHES.fetch_add(i32::from(delta), Ordering::SeqCst);
         return LRESULT(0);
     }
+    watch_selection(msg, wparam, lparam);
     let original = ORIGINAL_PROC.load(Ordering::SeqCst);
     // SAFETY: `original` is the window's previous procedure, saved when this one was installed.
     let original: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(original) };
