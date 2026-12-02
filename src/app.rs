@@ -22,6 +22,7 @@ use crate::{
 };
 
 const TOOLBAR_H: f32 = 44.0;
+const TAB_H: f32 = 32.0;
 const TOC_W: f32 = 280.0;
 const ICON_FONT: &str = "Segoe MDL2 Assets";
 
@@ -96,6 +97,33 @@ struct History {
     idx: usize,
 }
 
+/// 탭 하나의 상태. 지금 보고 있는 탭의 진짜 상태는 `Model` 의 신호들에 있고,
+/// 다른 탭으로 옮길 때 여기에 보관했다가 돌아올 때 되돌린다.
+#[derive(Clone, PartialEq)]
+struct Tab {
+    loaded: Option<DocRef>,
+    hist: History,
+    mode: Mode,
+    draft: SharedString,
+    dirty: bool,
+    scroll_y: f32,
+    active: usize,
+}
+
+impl Tab {
+    fn empty() -> Self {
+        Tab {
+            loaded: None,
+            hist: History::default(),
+            mode: Mode::Render,
+            draft: SharedString::default(),
+            dirty: false,
+            scroll_y: 0.0,
+            active: 0,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Toast {
     msg: String,
@@ -129,6 +157,9 @@ struct Model {
     find_count: Signal<usize>,
     editor_find: Signal<Option<EditorSearch>>,
     saving: Signal<bool>,
+    /// 열린 탭들 (비어 있으면 열린 문서가 없는 것). `cur` 번째 항목은 낡은 자리표시이고 진짜 상태는 신호들에 있다.
+    tabs: Signal<Vec<Tab>>,
+    cur: Signal<usize>,
     scroll: ElementRef,
     editor: ComponentRef<Editor>,
 }
@@ -151,6 +182,8 @@ impl Model {
             find_count: signal(0),
             editor_find: signal(None),
             saving: signal(false),
+            tabs: signal(Vec::new()),
+            cur: signal(0),
             scroll: element_ref(),
             editor: component_ref::<Editor>(),
         }
@@ -263,8 +296,208 @@ impl Model {
         if self.dirty.get() != dirty {
             self.dirty.set(dirty);
         }
-        win::set_dirty(dirty);
+        self.update_dirty_flag();
         self.refresh_title();
+    }
+
+    /// 창을 닫을 때 확인해야 하는지(어느 탭이든 저장 안 한 변경이 있는지)를 Win32 쪽에 알린다.
+    fn update_dirty_flag(self) {
+        let cur = self.cur.get();
+        let others = self.tabs.get().iter().enumerate().any(|(i, t)| i != cur && t.dirty);
+        win::set_dirty(self.dirty.get() || others);
+    }
+
+    /* ───── 탭 ───── */
+
+    fn snapshot(self) -> Tab {
+        Tab {
+            loaded: self.loaded.get(),
+            hist: self.hist.get(),
+            mode: self.mode.get(),
+            draft: self.draft.get(),
+            dirty: self.dirty.get(),
+            scroll_y: SCROLL_Y.with(|y| y.get()),
+            active: self.active.get(),
+        }
+    }
+
+    fn restore(self, t: Tab) {
+        copybtn::hide();
+        self.close_find();
+        CHUNK_Y.with(|v| *v.borrow_mut() = vec![0.0; t.loaded.as_ref().map_or(0, |l| l.parsed.chunks.len())]);
+        let y = t.scroll_y;
+        self.hist.set(t.hist);
+        self.mode.set(t.mode);
+        self.draft.set(t.draft);
+        self.active.set(t.active);
+        self.notice.set(None);
+        self.loaded.set(t.loaded);
+        self.set_dirty(t.dirty);
+        self.after_layout(move || self.scroll_to_y(y, false));
+    }
+
+    /// 열린 문서가 없는 상태로 되돌린다.
+    fn clear_live(self) {
+        self.restore(Tab::empty());
+    }
+
+    fn switch_to(self, i: usize) {
+        let cur = self.cur.get();
+        if i >= self.tabs.get().len() || i == cur {
+            return;
+        }
+        let snap = self.snapshot();
+        self.tabs.update(|t| t[cur] = snap);
+        let next = self.tabs.get()[i].clone();
+        self.cur.set(i);
+        self.restore(next);
+    }
+
+    fn switch_by(self, step: isize) {
+        let n = self.tabs.get().len() as isize;
+        if n > 1 {
+            self.switch_to((self.cur.get() as isize + step).rem_euclid(n) as usize);
+        }
+    }
+
+    /// 파일을 새 탭으로 연다. 이미 열려 있으면 그 탭으로 옮긴다.
+    fn open_tab(self, path: PathBuf) {
+        let path = doc::absolute(&path);
+        if !doc::is_markdown(&path) {
+            return self.fail(format!("Markdown(.md) 파일만 열 수 있어요\n\n{}", path.display()));
+        }
+        let tabs = self.tabs.get();
+        let cur = self.cur.get();
+        let existing = tabs.iter().enumerate().position(|(i, t)| {
+            let l = if i == cur { self.loaded.get() } else { t.loaded.clone() };
+            l.is_some_and(|l| doc::same_file(&l.path, &path))
+        });
+        if let Some(i) = existing {
+            return self.switch_to(i);
+        }
+        if tabs.is_empty() {
+            self.navigate(path, None, true);
+            if self.loaded.get().is_some() {
+                self.tabs.set(vec![Tab::empty()]);
+                self.cur.set(0);
+            }
+            return;
+        }
+        // 지금 탭을 보관하고 빈 탭을 만든 뒤 연다. 열기에 실패하면 되돌린다.
+        let prev = self.snapshot();
+        let new_index = tabs.len();
+        self.tabs.update(|t| {
+            t[cur] = prev.clone();
+            t.push(Tab::empty());
+        });
+        self.cur.set(new_index);
+        self.clear_live();
+        self.navigate(path, None, true);
+        if self.loaded.get().is_none() {
+            self.tabs.update(|t| {
+                t.pop();
+            });
+            self.cur.set(cur);
+            self.restore(prev);
+        }
+    }
+
+    fn close_tab(self, i: usize) {
+        let tabs = self.tabs.get();
+        if i >= tabs.len() {
+            return;
+        }
+        if i == self.cur.get() {
+            return self.guard("닫을", move || self.remove_tab(i));
+        }
+        if tabs[i].dirty {
+            let name = tabs[i].loaded.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+            let owner = self.owner();
+            spawn(async move {
+                let text = format!("'{name}' 에 저장하지 않은 변경 사항이 있어요.\n저장하지 않고 닫을까요?");
+                if win::ask(owner, text, Buttons::OkCancel, Icon::Warning).await == Choice::Yes {
+                    self.remove_tab(i);
+                }
+            });
+        } else {
+            self.remove_tab(i);
+        }
+    }
+
+    fn remove_tab(self, i: usize) {
+        let mut tabs = self.tabs.get();
+        let cur = self.cur.get();
+        if i >= tabs.len() {
+            return;
+        }
+        if tabs.len() == 1 {
+            self.tabs.set(Vec::new());
+            self.cur.set(0);
+            return self.clear_live();
+        }
+        tabs.remove(i);
+        if i == cur {
+            let next = i.saturating_sub(1).min(tabs.len() - 1);
+            let target = tabs[next].clone();
+            self.tabs.set(tabs);
+            self.cur.set(next);
+            self.restore(target);
+        } else {
+            self.cur.set(if i < cur { cur - 1 } else { cur });
+            self.tabs.set(tabs);
+            self.update_dirty_flag();
+        }
+    }
+
+    /// 저장 안 한 문서의 이름들 (지금 탭 포함).
+    fn dirty_names(self) -> Vec<String> {
+        let cur = self.cur.get();
+        let mut names = Vec::new();
+        for (i, t) in self.tabs.get().iter().enumerate() {
+            let (dirty, loaded) = if i == cur {
+                (self.dirty.get(), self.loaded.get())
+            } else {
+                (t.dirty, t.loaded.clone())
+            };
+            if dirty {
+                names.push(loaded.map(|l| l.name.clone()).unwrap_or_default());
+            }
+        }
+        names
+    }
+
+    /// 지금 보고 있지 않은 탭들의 저장 안 한 변경을 파일에 쓴다. 하나라도 못 쓰면 이유를 돌려준다.
+    fn save_other_tabs(self) -> Result<(), String> {
+        let cur = self.cur.get();
+        let mut tabs = self.tabs.get();
+        let mut errors = Vec::new();
+        for (i, t) in tabs.iter_mut().enumerate() {
+            if i == cur || !t.dirty {
+                continue;
+            }
+            let Some(l) = t.loaded.clone() else { continue };
+            if l.enc == Enc::EucKr {
+                errors.push(format!("{}: EUC-KR 문서는 그 탭에서 직접 저장해 주세요", l.name));
+            } else if doc::signature(&l.path).is_some_and(|s| s != l.sig) {
+                errors.push(format!("{}: 디스크의 파일이 열어둔 뒤에 바뀌었어요", l.name));
+            } else {
+                match doc::save_doc(&l.path, t.draft.as_str(), l.enc, l.eol) {
+                    Ok(sig) => {
+                        let saved = Loaded::new(l.path.clone(), t.draft.to_string(), l.enc, l.eol, sig);
+                        t.loaded = Some(DocRef(Rc::new(saved)));
+                        t.dirty = false;
+                    }
+                    Err(e) => errors.push(format!("{}: {e}", l.name)),
+                }
+            }
+        }
+        self.tabs.set(tabs);
+        self.update_dirty_flag();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
+        }
     }
 
     fn refresh_title(self) {
@@ -303,7 +536,7 @@ impl Model {
         let dir = self.loaded.get().and_then(|l| l.path.parent().map(PathBuf::from));
         spawn(async move {
             if let Some(p) = win::pick_markdown(owner, dir).await {
-                self.open(p, None);
+                self.open_tab(p);
             }
         });
     }
@@ -742,6 +975,133 @@ fn icon_button(
         )
 }
 
+/// 툴바의 파일 이름 자리에 들어가는 탭 묶음: 열린 문서마다 탭 하나. 눌러서 옮기고, ×로 닫고, +로 파일을 더 연다.
+/// 열린 문서가 없으면 앱 이름만 보여 준다.
+fn tabs_strip(m: Model) -> impl IntoElement {
+    view()
+        .flex_1()
+        .flex_row()
+        .items_center()
+        .min_w(px(0.0))
+        .ml(px(8.0))
+        .child(dynamic(move || {
+            let tabs = m.tabs.get();
+            if tabs.is_empty() {
+                return vec![
+                    text(crate::APP_NAME)
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .into_element(),
+                ];
+            }
+            let cur = m.cur.get();
+            let items: Vec<_> = tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let (loaded, dirty) = if i == cur {
+                        (m.loaded.get(), m.dirty.get())
+                    } else {
+                        (t.loaded.clone(), t.dirty)
+                    };
+                    let name = loaded.as_ref().map_or_else(|| "새 탭".to_owned(), |l| l.name.clone());
+                    let path = loaded
+                        .as_ref()
+                        .map(|l| l.path.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    tab_item(m, i, name, path, dirty, i == cur).into_element()
+                })
+                .collect();
+            vec![
+                scroll()
+                    .horizontal()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .child(view().flex_row().items_center().gap(px(2.0)).children(items))
+                    .into_element(),
+                icon_button(
+                    "\u{E710}",
+                    "파일을 새 탭으로 열기 (Ctrl+T)",
+                    || true,
+                    || false,
+                    move || m.open_dialog(),
+                )
+                .into_element(),
+            ]
+        }))
+}
+
+fn tab_item(m: Model, index: usize, name: String, path: String, dirty: bool, active: bool) -> impl IntoElement {
+    view()
+        .h(px(TAB_H))
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .pl(px(12.0))
+        .pr(px(4.0))
+        .max_w(px(220.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(move || {
+            if active {
+                theme().border
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .bg(move || {
+            if active {
+                theme().background
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(move || theme().accent))
+        .cursor_pointer()
+        .tooltip(tip_text(path))
+        .on_press(move || m.switch_to(index))
+        .child(
+            text(if dirty { format!("● {name}") } else { name })
+                .number_of_lines(1u32)
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(move || {
+                    if active {
+                        theme().foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+        )
+        .child(
+            view()
+                .w(px(22.0))
+                .h(px(22.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .hover(|s| s.bg(move || theme().accent))
+                .tooltip(tip_view("탭 닫기 (Ctrl+W)"))
+                .on_press(move || m.close_tab(index))
+                .child(text("\u{E711}").font_family(ICON_FONT).text_size(px(10.0))),
+        )
+}
+
+fn tip_text(label: String) -> AnyElement {
+    view()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(5.0))
+        .bg(move || theme().foreground)
+        .child(text(label).text_size(px(12.0)).text_color(move || theme().background))
+        .into_element()
+}
+
 fn tip_view(label: &'static str) -> AnyElement {
     view()
         .px(px(8.0))
@@ -848,32 +1208,7 @@ fn toolbar(m: Model) -> impl IntoElement {
             || false,
             move || m.nav(false),
         ))
-        .child(
-            view().flex_1().flex_row().min_w(px(0.0)).ml(px(8.0)).child(
-                view()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(move || theme().accent))
-                    .tooltip(tip_view("클릭: 탐색기에서 보기"))
-                    .on_press(move || {
-                        if let Some(l) = m.loaded.get() {
-                            win::reveal(&l.path)
-                        }
-                    })
-                    .child(
-                        text(move || {
-                            m.loaded
-                                .get()
-                                .map_or_else(|| crate::APP_NAME.to_owned(), |l| l.name.clone())
-                        })
-                        .number_of_lines(1u32)
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD),
-                    ),
-            ),
-        )
+        .child(tabs_strip(m))
         .child(dynamic(move || has_doc().then(|| segment(m))))
         .child(dynamic(move || {
             (has_doc() && m.mode.get() == Mode::Edit).then(|| {
@@ -1269,7 +1604,7 @@ fn empty_state(m: Model) -> impl IntoElement {
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(move || theme().accent))
-                    .on_press(move || m.open(path.clone(), None))
+                    .on_press(move || m.open_tab(path.clone()))
                     .child(text(name).text_size(px(13.5)).font_weight(FontWeight::MEDIUM))
                     .child(
                         text(dir)
@@ -1375,7 +1710,10 @@ fn bind_keys(m: Model) {
     on_key("mod+s", move |_| m.save());
     on_key("mod+shift+s", move |_| m.save_as());
     on_key("mod+shift+c", move |_| m.copy_all());
-    on_key("mod+n", move |_| win::new_window(None));
+    on_key("mod+t", move |_| m.open_dialog());
+    on_key("mod+w", move |_| m.close_tab(m.cur.get()));
+    on_key("mod+tab", move |_| m.switch_by(1));
+    on_key("mod+shift+tab", move |_| m.switch_by(-1));
     on_key("f5", move |_| m.reload(true));
     on_key("mod+r", move |_| m.reload(true));
     on_key("mod+f", move |_| m.open_find());
@@ -1403,6 +1741,7 @@ fn setup_window(m: Model) {
             let p = m.prefs.get();
             win::restore_and_maximize(w, p.bounds, p.display);
             win::install_close_guard(w);
+            crate::single::mark_main(w);
             m.refresh_title();
         }
     });
@@ -1411,6 +1750,9 @@ fn setup_window(m: Model) {
 /// 주기적으로: 창 위치 기억, 닫기 요청 처리, 디스크 변경 감시.
 fn background_tasks(m: Model) {
     set_interval(Duration::from_millis(150), move || {
+        for path in crate::single::take_paths() {
+            m.open_tab(path);
+        }
         if let Some(g) = copybtn::take_gesture() {
             m.on_gesture(g);
         }
@@ -1426,16 +1768,28 @@ fn background_tasks(m: Model) {
         if win::take_close_request() {
             let Some(w) = m.window() else { return };
             spawn(async move {
-                let msg =
-                    format!("저장하지 않은 변경 사항이 있어요.\n\n저장하고 닫을까요?\n('아니요'는 저장하지 않고 닫기)");
+                let names = m.dirty_names();
+                let list = if names.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n\n{}", names.join("\n"))
+                };
+                let msg = format!(
+                    "저장하지 않은 변경 사항이 있어요.{list}\n\n저장하고 닫을까요?\n('아니요'는 저장하지 않고 닫기)"
+                );
                 match win::ask(w, msg, Buttons::YesNoCancel, Icon::Warning).await {
                     Choice::Yes => {
-                        m.save();
-                        // 저장이 끝나면 (dirty 가 풀리면) 닫는다.
-                        let mut waited = 0;
-                        while m.dirty.get() && waited < 100 {
-                            timer(Duration::from_millis(100)).await;
-                            waited += 1;
+                        if let Err(e) = m.save_other_tabs() {
+                            return m.fail(format!("다른 탭을 저장하지 못해서 닫지 않았어요\n\n{e}"));
+                        }
+                        if m.dirty.get() {
+                            m.save();
+                            // 저장이 끝나면 (dirty 가 풀리면) 닫는다.
+                            let mut waited = 0;
+                            while m.dirty.get() && waited < 100 {
+                                timer(Duration::from_millis(100)).await;
+                                waited += 1;
+                            }
                         }
                         if !m.dirty.get() {
                             win::close(w);
@@ -1472,8 +1826,8 @@ pub fn App() -> impl IntoElement {
     bind_keys(m);
     setup_window(m);
     background_tasks(m);
-    if let Some(file) = crate::launch_file() {
-        m.navigate(file, None, true);
+    for file in crate::launch_files() {
+        m.open_tab(file);
     }
 
     let body = move || {
@@ -1499,13 +1853,13 @@ pub fn App() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .on_file_drop(move |e: &FileDropEvent| {
-            if let Some(p) = e
+            for p in e
                 .uris
                 .iter()
                 .filter_map(|u| doc::file_url_to_path(u).or_else(|| Some(PathBuf::from(u))))
-                .find(|p| doc::is_markdown(p))
+                .filter(|p| doc::is_markdown(p))
             {
-                m.open(p, None);
+                m.open_tab(p);
             }
         })
         .child(toolbar(m))

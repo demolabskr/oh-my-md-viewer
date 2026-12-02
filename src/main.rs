@@ -9,6 +9,7 @@ use nsh_platform_windows::{AppOptions, AppSource, Root, run_app};
 
 fn main() -> std::process::ExitCode {
     env_logger::init();
+    ommv::claim_single_instance();
     run_app(
         AppSource::Rust(Root::of::<ommv::App>().tokens(ommv::theme_tokens())),
         AppOptions {

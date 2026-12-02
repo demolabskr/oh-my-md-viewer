@@ -11,6 +11,7 @@ use nsh_platform_windows::windows::{
             EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
             MonitorFromWindow,
         },
+        System::DataExchange::COPYDATASTRUCT,
         System::Threading::GetCurrentProcessId,
         UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState},
         UI::WindowsAndMessaging::{
@@ -32,6 +33,7 @@ static ORIGINAL_PROC: AtomicIsize = AtomicIsize::new(0);
 
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_MOVE: u32 = 0x0003;
+const WM_COPYDATA: u32 = 0x004A;
 const WM_SIZE: u32 = 0x0005;
 const WM_ACTIVATE: u32 = 0x0006;
 const WM_KEYDOWN: u32 = 0x0100;
@@ -246,6 +248,15 @@ unsafe extern "system" fn guard(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         let delta = (wparam.0 >> 16) as u16 as i16;
         ZOOM_NOTCHES.fetch_add(i32::from(delta), Ordering::SeqCst);
         return LRESULT(0);
+    }
+    if msg == WM_COPYDATA && lparam.0 != 0 {
+        // 다른 프로세스(두 번째로 뜬 뷰어)가 넘긴 파일 경로들 → 탭으로 연다
+        let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+        if data.dwData == crate::single::COPYDATA_ID && !data.lpData.is_null() {
+            let units = unsafe { std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2) };
+            crate::single::push_paths(crate::single::decode(units));
+            return LRESULT(1);
+        }
     }
     watch_selection(msg, wparam, lparam);
     let original = ORIGINAL_PROC.load(Ordering::SeqCst);
