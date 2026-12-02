@@ -58,8 +58,17 @@ fn encode(paths: &[PathBuf]) -> Vec<u16> {
         .collect()
 }
 
+/// 개발·테스트용: 환경 변수 `OMMV_NO_SINGLE` 이 있으면 단일 인스턴스를 끄고, 이미 떠 있는 뷰어와 상관없이 따로 뜬다
+/// (이때 설정 폴더도 `OMMV_DATA_DIR` 로 따로 두어야 사용 중인 뷰어의 설정을 건드리지 않는다).
+fn is_disabled() -> bool {
+    std::env::var_os("OMMV_NO_SINGLE").is_some()
+}
+
 /// 본문 창에 표식을 단다 (다른 프로세스가 이 창을 찾는 데 쓴다).
 pub fn mark_main(window: isize) {
+    if is_disabled() {
+        return;
+    }
     // SAFETY: a window of this process; the property is just a non-null marker.
     let _ = unsafe { SetPropW(HWND(window as *mut _), w!("OMMV.Main"), Some(HANDLE(1 as *mut _))) };
 }
@@ -126,6 +135,9 @@ fn send(target: HWND, paths: &[PathBuf]) -> bool {
 /// 창을 만들기 전에 불러야 해서 앱의 UI 모음을 만드는 함수(`native`)에서 부른다.
 pub fn claim_or_exit(paths: &[PathBuf]) {
     CLAIMED.get_or_init(|| {
+        if is_disabled() {
+            return;
+        }
         // SAFETY: plain call; the handle is kept (leaked) for the life of the process.
         let mutex = unsafe { CreateMutexW(None, true, w!("Local\\OMMV.SingleInstance")) };
         let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;

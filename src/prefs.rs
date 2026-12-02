@@ -102,6 +102,10 @@ impl Prefs {
 }
 
 fn file() -> PathBuf {
+    // 테스트용: OMMV_DATA_DIR 가 있으면 그 폴더에 둔다 (사용 중인 설정을 건드리지 않으려고)
+    if let Some(dir) = std::env::var_os("OMMV_DATA_DIR") {
+        return PathBuf::from(dir).join("prefs.json");
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

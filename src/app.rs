@@ -277,6 +277,24 @@ impl Model {
         self.prefs.set(p);
     }
 
+    fn set_theme(self, theme: Theme) {
+        self.update_prefs(|p| p.theme = theme);
+        self.apply_theme();
+        self.say(
+            match theme {
+                Theme::System => "테마: 시스템 설정을 따라요",
+                Theme::Light => "테마: 라이트",
+                Theme::Dark => "테마: 다크",
+            },
+            false,
+        );
+    }
+
+    /// 지금 화면에 보이는 모드의 반대로 한 번에 바꾼다 (시스템 설정을 따르던 중이어도 눈에 보이게 바뀐다).
+    fn toggle_theme(self) {
+        self.set_theme(if dark() { Theme::Light } else { Theme::Dark });
+    }
+
     fn apply_theme(self) {
         set_color_scheme(match self.prefs.get().theme {
             Theme::System => Appearance::System,
@@ -1060,6 +1078,17 @@ fn tab_item(m: Model, index: usize, name: String, path: String, dirty: bool, act
         )
 }
 
+fn menu_row_text(label: impl Fn() -> String + 'static) -> impl IntoElement {
+    view()
+        .min_w(px(190.0))
+        .px(px(12.0))
+        .py(px(7.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent))
+        .child(text(label).text_size(px(13.0)))
+}
+
 fn menu_row(label: &'static str) -> impl IntoElement {
     view()
         .min_w(px(190.0))
@@ -1295,30 +1324,7 @@ fn toolbar(m: Model) -> impl IntoElement {
                 m.say(format!("본문 너비: {}", m.prefs.get().width.label()), false);
             },
         ))
-        .child(icon_button(
-            "\u{E793}",
-            "테마 전환 (보기 → 테마 대신 클릭으로 순환)",
-            || true,
-            || false,
-            move || {
-                m.update_prefs(|p| {
-                    p.theme = match p.theme {
-                        Theme::System => Theme::Light,
-                        Theme::Light => Theme::Dark,
-                        Theme::Dark => Theme::System,
-                    }
-                });
-                m.apply_theme();
-                m.say(
-                    match m.prefs.get().theme {
-                        Theme::System => "테마: 시스템 설정",
-                        Theme::Light => "테마: 라이트",
-                        Theme::Dark => "테마: 다크",
-                    },
-                    false,
-                );
-            },
-        ))
+        .child(theme_button(m))
         .child(icon_button(
             "\u{E838}",
             "열기 (Ctrl+O)",
@@ -1326,6 +1332,39 @@ fn toolbar(m: Model) -> impl IntoElement {
             || false,
             move || m.open_dialog(),
         ))
+}
+
+/// 테마 단추: 누르면 지금 보이는 모드의 반대로 바뀌고(아이콘은 바뀔 모드를 보여 준다),
+/// 오른쪽 버튼으로 누르면 라이트·다크·시스템 설정 중에서 고른다.
+fn theme_button(m: Model) -> impl IntoElement {
+    let item = move |label: &'static str, theme: Theme| {
+        menu_item()
+            .on_select(move || m.set_theme(theme))
+            .child(menu_row_text(move || {
+                format!("{}{label}", if m.prefs.get().theme == theme { "✓ " } else { "    " })
+            }))
+    };
+    context_menu()
+        .popup_class(Some(SharedString::from(
+            "bg-popover text-popover-foreground border border-border rounded-lg shadow-lg p-1",
+        )))
+        .trigger(view().child(dynamic(move || {
+            // 어두우면 해(라이트로 전환), 밝으면 달(다크로 전환)
+            let glyph = if dark() { "\u{E706}" } else { "\u{E708}" };
+            vec![
+                icon_button(
+                    glyph,
+                    "라이트 ↔ 다크 전환 (오른쪽 버튼: 시스템 설정 따르기 등)",
+                    || true,
+                    || false,
+                    move || m.toggle_theme(),
+                )
+                .into_element(),
+            ]
+        })))
+        .child(item("시스템 설정 따르기", Theme::System))
+        .child(item("라이트", Theme::Light))
+        .child(item("다크", Theme::Dark))
 }
 
 fn toc(m: Model) -> impl IntoElement {
