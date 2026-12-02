@@ -3,8 +3,9 @@
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use nsh_base::{
+    context_menu,
     editor::{Editor, EditorApi, EditorCommand, EditorSearch, EditorSearchResult, editor},
-    input, text_view,
+    input, menu_item, menu_separator, text_view,
     text_view::{CustomNode, Document, TextViewLinkPressEvent, TextViewMath, TextViewPart, TextViewParts},
     theme,
 };
@@ -1032,6 +1033,45 @@ fn tabs_strip(m: Model) -> impl IntoElement {
 }
 
 fn tab_item(m: Model, index: usize, name: String, path: String, dirty: bool, active: bool) -> impl IntoElement {
+    let (reveal_path, copy_path) = (path.clone(), path.clone());
+    context_menu()
+        .popup_class(Some(SharedString::from(
+            "bg-popover text-popover-foreground border border-border rounded-lg shadow-lg p-1",
+        )))
+        .trigger(tab_chip(m, index, name, path, dirty, active))
+        .child(
+            menu_item()
+                .on_select(move || win::reveal(std::path::Path::new(&reveal_path)))
+                .child(menu_row("탐색기에서 위치 열기")),
+        )
+        .child(
+            menu_item()
+                .on_select(move || {
+                    set_clipboard(copy_path.clone());
+                    m.say("파일 경로를 복사했어요", false);
+                })
+                .child(menu_row("파일 경로 복사")),
+        )
+        .child(menu_separator())
+        .child(
+            menu_item()
+                .on_select(move || m.close_tab(index))
+                .child(menu_row("탭 닫기 (Ctrl+W)")),
+        )
+}
+
+fn menu_row(label: &'static str) -> impl IntoElement {
+    view()
+        .min_w(px(190.0))
+        .px(px(12.0))
+        .py(px(7.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent))
+        .child(text(label).text_size(px(13.0)))
+}
+
+fn tab_chip(m: Model, index: usize, name: String, path: String, dirty: bool, active: bool) -> impl IntoElement {
     view()
         .h(px(TAB_H))
         .flex_none()
