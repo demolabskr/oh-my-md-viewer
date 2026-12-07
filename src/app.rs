@@ -6,7 +6,7 @@ use nsh_base::{
     context_menu,
     editor::{Editor, EditorApi, EditorCommand, EditorSearch, EditorSearchResult, editor},
     input, menu_item, menu_separator, text_view,
-    text_view::{CustomNode, Document, TextViewLinkPressEvent, TextViewMath, TextViewPart, TextViewParts},
+    text_view::{Block, CustomNode, Document, TextViewLinkPressEvent, TextViewMath, TextViewPart, TextViewParts},
     theme,
 };
 use nsh_core::{
@@ -18,7 +18,7 @@ use crate::{
     copybtn::{self, Gesture},
     doc::{self, Enc, Eol, Link, Parsed, Sig},
     prefs::{self, Prefs, Theme, Width},
-    tex, web,
+    table, tex, web,
     win::{self, Buttons, Choice, Icon},
 };
 
@@ -1499,7 +1499,12 @@ fn render_math(math: &TextViewMath) -> AnyElement {
     }
 }
 
-fn render_custom(node: &CustomNode) -> AnyElement {
+fn render_custom(m: Model, node: &CustomNode) -> AnyElement {
+    if node.name == "table" {
+        if let Ok(Block::Table(t)) = serde_json::from_value::<Block>(node.data.clone()) {
+            return table::render(t, m.prefs.get().scale(), move |url: &str| m.on_link(url), render_math);
+        }
+    }
     if node.name == "mermaid" {
         return diagram(web::Kind::Mermaid, node.text.clone());
     }
@@ -1564,7 +1569,7 @@ fn chunk(m: Model, index: usize, document: Document) -> impl IntoElement {
         .child(
             text_view()
                 .document(document)
-                .render_custom(render_custom)
+                .render_custom(move |n: &CustomNode| render_custom(m, n))
                 .render_math(render_math)
                 .on_link_press(move |e: &TextViewLinkPressEvent| m.on_link(&e.url)),
         )

@@ -7,6 +7,7 @@ mod copybtn;
 pub mod doc;
 pub mod prefs;
 mod single;
+mod table;
 mod tex;
 mod web;
 pub mod win;

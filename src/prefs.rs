@@ -17,9 +17,9 @@ pub enum Theme {
 #[serde(rename_all = "lowercase")]
 pub enum Width {
     Narrow,
-    #[default]
     Medium,
     Wide,
+    #[default]
     Full,
 }
 
@@ -55,6 +55,9 @@ pub struct Rect {
     pub height: i32,
 }
 
+/// 지금의 설정 형식 번호.
+const LAYOUT: u32 = 1;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -68,6 +71,9 @@ pub struct Prefs {
     /// 마지막으로 있던 모니터.
     pub display: Option<Rect>,
     pub recent: Vec<String>,
+    /// 설정 형식 번호. 없는(0) 예전 파일은 `migrate` 가 한 번 옮긴다.
+    #[serde(default)]
+    pub layout: u32,
 }
 
 impl Default for Prefs {
@@ -75,11 +81,12 @@ impl Default for Prefs {
         Prefs {
             theme: Theme::System,
             toc: true,
-            width: Width::Medium,
+            width: Width::Full,
             zoom: 0.0,
             bounds: None,
             display: None,
             recent: Vec::new(),
+            layout: LAYOUT,
         }
     }
 }
@@ -112,10 +119,21 @@ fn file() -> PathBuf {
     base.join("OMMV").join("prefs.json")
 }
 
+/// 예전 형식의 설정을 지금 형식으로 옮긴다.
+fn migrate(mut prefs: Prefs) -> Prefs {
+    if prefs.layout < 1 {
+        // 본문 너비 기본값이 '전체'(가로 100%)로 바뀌었다. 예전 설정은 한 번만 옮기고, 이후에 고른 너비는 그대로 둔다.
+        prefs.width = Width::Full;
+        prefs.layout = LAYOUT;
+    }
+    prefs
+}
+
 pub fn load() -> Prefs {
     fs::read_to_string(file())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
+        .map(migrate)
         .unwrap_or_default()
 }
 
@@ -126,5 +144,22 @@ pub fn save(prefs: &Prefs) {
     }
     if let Ok(json) = serde_json::to_string_pretty(prefs) {
         let _ = fs::write(path, json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_prefs_move_to_full_width_once() {
+        let old: Prefs = serde_json::from_str(r#"{"theme":"dark","width":"wide"}"#).unwrap();
+        let moved = migrate(old);
+        assert_eq!(
+            (moved.width, moved.layout, moved.theme),
+            (Width::Full, LAYOUT, Theme::Dark)
+        );
+        let chosen: Prefs = serde_json::from_str(r#"{"width":"narrow","layout":1}"#).unwrap();
+        assert_eq!(migrate(chosen).width, Width::Narrow);
     }
 }

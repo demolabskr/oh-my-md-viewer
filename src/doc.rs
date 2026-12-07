@@ -289,8 +289,30 @@ fn fix_images(v: &mut serde_json::Value, dir: &Path) {
                 }
             }
             map.values_mut().for_each(|c| fix_images(c, dir));
+            // 표는 화면 너비에 맞춰 직접 그린다 (table.rs). 안의 이미지를 고친 뒤에 감싼다
+            if map.get("type").and_then(|t| t.as_str()) == Some("table") {
+                let mut words = String::new();
+                collect_text(v, &mut words);
+                let table = v.take();
+                *v = serde_json::json!({ "type": "custom", "name": "table", "text": words, "data": table });
+            }
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(|c| fix_images(c, dir)),
+        _ => {}
+    }
+}
+
+/// 노드 안의 글자들을 모은다 (본문 찾기에 쓴다).
+fn collect_text(v: &serde_json::Value, out: &mut String) {
+    match v {
+        serde_json::Value::Object(map) => {
+            if let Some(t) = map.get("text").and_then(|t| t.as_str()) {
+                out.push_str(t);
+                out.push(' ');
+            }
+            map.values().for_each(|c| collect_text(c, out));
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|c| collect_text(c, out)),
         _ => {}
     }
 }
