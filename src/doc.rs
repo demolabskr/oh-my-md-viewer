@@ -212,7 +212,8 @@ pub fn markdown_options() -> MarkdownOptions {
 }
 
 pub fn parse(text: &str, dir: &Path) -> Parsed {
-    let mut doc = Parser::new().options(markdown_options()).markdown(text);
+    let text = keep_single_tildes(text);
+    let mut doc = Parser::new().options(markdown_options()).markdown(&text);
     rewrite_images(&mut doc, dir);
 
     let Document { blocks, footnotes, .. } = doc;
@@ -252,6 +253,56 @@ fn plain(block: &Block) -> String {
     nsh_base::TextView::plain_text(Document::new(vec![block.clone()]))
         .trim()
         .to_owned()
+}
+
+/// 취소선은 `~~두 개~~` 만 인정한다. NSH 의 해석기는 `~하나~` 도 취소선으로 보는데, 우리말 글에서는 `1~2일 · 3~5일` 처럼
+/// 범위를 나타내는 물결표가 흔해서 숫자 사이가 지워진 것처럼 보였다. 같은 해석기로 물결표 하나짜리 취소선의 자리를 찾아
+/// 그 물결표만 `\~` 로 바꾼다 (코드·주소·수식 안의 물결표는 취소선이 아니므로 건드리지 않는다).
+fn keep_single_tildes(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = std::borrow::Cow::Borrowed(text);
+    if !text.contains('~') {
+        return out;
+    }
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_flow = true;
+    options.constructs.math_text = true;
+    options.constructs.frontmatter = true;
+    // 하나를 풀면 남은 물결표끼리 새로 짝이 될 수 있어서, 없어질 때까지 되풀이한다
+    for _ in 0..8 {
+        let Ok(tree) = markdown::to_mdast(&out, &options) else {
+            break;
+        };
+        let mut marks = Vec::new();
+        single_tilde_marks(&tree, &out, &mut marks);
+        if marks.is_empty() {
+            break;
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        let mut fixed = out.into_owned();
+        for &at in marks.iter().rev() {
+            fixed.insert(at, '\\');
+        }
+        out = std::borrow::Cow::Owned(fixed);
+    }
+    out
+}
+
+/// 물결표 하나로 열고 닫은 취소선의 여는·닫는 물결표 위치.
+fn single_tilde_marks(node: &markdown::mdast::Node, text: &str, marks: &mut Vec<usize>) {
+    if let markdown::mdast::Node::Delete(delete) = node {
+        if let Some(p) = &delete.position {
+            let (start, end) = (p.start.offset, p.end.offset);
+            let source = text.get(start..end).unwrap_or("");
+            if source.starts_with('~') && !source.starts_with("~~") && source.ends_with('~') {
+                marks.push(start);
+                marks.push(end - 1);
+            }
+        }
+    }
+    for child in node.children().into_iter().flatten() {
+        single_tilde_marks(child, text, marks);
+    }
 }
 
 /// 이미지 경로를 문서 폴더 기준 절대 경로로 바꾸고 Mermaid 코드 블록을 별도 노드로 바꾼다. 네트워크(UNC) 경로는 막는다
@@ -502,6 +553,25 @@ mod tests {
         let p = parse("# A\n\nx\n\n# B", Path::new("C:\\d"));
         assert_eq!(p.chunks.len(), 2);
         assert_eq!(p.headings[0].chunk, 0);
+    }
+
+    #[test]
+    fn only_double_tildes_strike_through() {
+        let struck = |md: &str| {
+            let p = parse(md, Path::new("C:\\d"));
+            serde_json::to_string(&p.chunks).unwrap().contains("\"strikethrough\"")
+        };
+        let ranges = "S: 1~2일 · M: 3~5일 · L: 1~2주, 01~10";
+        assert!(!struck(ranges));
+        let p = parse(ranges, Path::new("C:\\d"));
+        assert_eq!(p.chunks[0].plain_text(), ranges);
+        assert!(!struck("| a | b |\n|---|---|\n| 1~2 | 3~4 |"));
+        assert!(!struck("~하나~"));
+        assert!(struck("~~지움~~"));
+        assert!(struck("1~2일 그리고 ~~지움~~ 3~5일"));
+        // 코드와 주소의 물결표는 그대로
+        let code = "`a~b~c`\n\n```\nx ~y~ z\n```\n\nhttps://x.dev/~me/a~b";
+        assert_eq!(keep_single_tildes(code), code);
     }
 
     #[test]
